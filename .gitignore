@@ -1,0 +1,40 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# ---- Virtual envs ----
+.venv/
+venv/
+env/
+ENV/
+
+# ---- Secrets ----
+.env
+.env.*
+!.env.example
+
+# ---- Models (large binaries) ----
+MODELS/
+*.pkl
+*.joblib
+*.onnx
+
+# ---- Logs ----
+*.log
+bot.log
+nohup.out
+
+# ---- IDE / OS ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- Termux / Android ----
+.termux/
