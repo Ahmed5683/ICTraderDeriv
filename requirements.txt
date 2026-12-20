@@ -18,3 +18,5 @@ pyOpenSSL==24.1.0
 service-identity==24.1.0
 cryptography==42.0.8
 protobuf==4.25.3
+websockets
+aiohttp
