@@ -91,7 +91,7 @@ PAYLOAD_MAP = {
     ProtoOAAccountDisconnectEvent().payloadType:         ProtoOAAccountDisconnectEvent,
     ProtoHeartbeatEvent().payloadType:                   ProtoHeartbeatEvent,
     ProtoOAErrorRes().payloadType:                       ProtoOAErrorRes,
-    ProtoOATraderRes().payloadType:                      ProtoOATraderRes,   # balance response
+    ProtoOATraderRes().payloadType:                      ProtoOATraderRes,
 }
 
 def decode_payload(res):
@@ -259,7 +259,6 @@ def on_accounts(res):
         except Exception as e:
             print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
 
-    # Request trader info (balance, currency, etc.)
     trader_req = ProtoOATraderReq()
     trader_req.ctidTraderAccountId = CTID
     client.send(trader_req).addCallbacks(on_trader_res, _err)
@@ -326,7 +325,6 @@ def on_trendbars_res(res):
     except Exception as e:
         print(Fore.RED + f"⚠️ self-test: {e}")
 
-    # Subscribe spots FIRST, then live trendbars (official order)
     req2 = ProtoOASubscribeSpotsReq()
     req2.ctidTraderAccountId = CTID
     req2.symbolId.append(SYMBOL_ID)
@@ -377,7 +375,6 @@ def on_message_received(_client, message):
         ptype = inner.payloadType
 
         if ptype == ProtoOASpotEvent().payloadType:
-            # trendbar is a RepeatedField — iterate, do NOT use HasField
             for tb in inner.trendbar:
                 bar = _tb_to_bar(tb)
                 on_trendbar_event(bar)
@@ -415,7 +412,8 @@ def on_trendbar_event(bar):
         if len(STATE.closed_bars) > WARMUP_BARS + 100:
             STATE.closed_bars = STATE.closed_bars[-(WARMUP_BARS + 100):]
 
-    print(Fore.WHITE + f"\n🕯️ Closed {datetime.utcfromtimestamp(closed['time']).isoformat()} "
+    ts = datetime.fromtimestamp(closed['time'], tz=timezone.utc).isoformat()
+    print(Fore.WHITE + f"\n🕯️ Closed {ts} "
                       f"O={closed['open']:.4f} H={closed['high']:.4f} L={closed['low']:.4f} C={closed['close']:.4f}")
     process_closed_bar()
 
@@ -588,7 +586,7 @@ def process_closed_bar():
 
 def _record_trade(pos, result, pnl):
     rec = {
-        "time": datetime.utcnow().strftime("%H:%M:%S"),
+        "time": datetime.now(timezone.utc).strftime("%H:%M:%S"),
         "side": pos["side"],
         "entry": pos["entry"],
         "result": result,
@@ -627,6 +625,15 @@ import uvicorn
 
 app = FastAPI(title="cTrader ML Bot")
 
+# ---------- Force no-cache on every response ----------
+@app.middleware("http")
+async def no_cache(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -643,7 +650,7 @@ async def status():
             "balance": f"{STATE.currency} {STATE.balance:.2f}",
             "symbol_id": SYMBOL_ID,
             "symbol_meta": dict(STATE.symbol_meta),
-            "last_bar_time": datetime.utcfromtimestamp(STATE.last_bar_time).isoformat() if STATE.last_bar_time else None,
+            "last_bar_time": datetime.fromtimestamp(STATE.last_bar_time, tz=timezone.utc).isoformat() if STATE.last_bar_time else None,
             "last_price": STATE.last_price,
             "last_signal": STATE.last_signal,
             "last_prob": STATE.last_prob,
@@ -714,7 +721,7 @@ async def home():
     if not trade_rows:
         trade_rows = '<tr><td colspan="6" class="text-center text-muted">No trades yet</td></tr>'
 
-    last_bar_str = datetime.utcfromtimestamp(last_bar).strftime('%H:%M:%S') if last_bar else "N/A"
+    last_bar_str = datetime.fromtimestamp(last_bar, tz=timezone.utc).strftime('%H:%M:%S') if last_bar else "N/A"
 
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -747,11 +754,11 @@ async def home():
     <div class="col-md-3"><div class="card bg-secondary bg-opacity-25 border-info"><div class="card-body">
       <h6 class="text-muted">📡 Last Signal</h6>
       <h3 class="text-info">{last_sig or '—'}</h3>
-      <p class="small text-muted">prob={f'{last_prob:.2f}' if last_prob is not None else '—'} k={last_regime}</p>
+      <p class="small text-muted" id="prob-k">prob={f'{last_prob:.2f}' if last_prob is not None else '—'} k={last_regime}</p>
     </div></div></div>
   </div>
   {pos_html}
-  <p class="text-muted small">Last bar: {last_bar_str}</p>
+  <p class="text-muted small">Last bar: <span id="last-bar">{last_bar_str}</span></p>
   <h2 class="text-success h4 mt-4 mb-3">📋 Recent Trades</h2>
   <table class="table table-dark table-striped">
     <thead><tr><th></th><th>Side</th><th>Entry</th><th>Result</th><th>P&L</th><th>Time</th></tr></thead>
@@ -762,7 +769,32 @@ async def home():
 <script>
   function upd(){{ document.getElementById('t').textContent = new Date().toLocaleString(); }}
   setInterval(upd, 1000); upd();
-  setTimeout(()=>location.reload(), 30000);
+
+  // Live-update prob/k and last-bar from /status every 10s without full reload
+  async function refreshStatus() {{
+    try {{
+      const r = await fetch('/status', {{cache: 'no-store'}});
+      if (!r.ok) return;
+      const s = await r.json();
+      const pk = document.getElementById('prob-k');
+      if (pk) {{
+        const p = (s.last_prob !== null && s.last_prob !== undefined)
+          ? Number(s.last_prob).toFixed(2) : '—';
+        const k = (s.last_regime !== null && s.last_regime !== undefined)
+          ? s.last_regime : 'None';
+        pk.textContent = `prob=${{p}} k=${{k}}`;
+      }}
+      const lb = document.getElementById('last-bar');
+      if (lb && s.last_bar_time) {{
+        const d = new Date(s.last_bar_time);
+        lb.textContent = d.toISOString().substring(11, 19);
+      }}
+    }} catch (e) {{ /* ignore */ }}
+  }}
+  setInterval(refreshStatus, 10000);
+
+  // Full reload every 60s to refresh trades/position/balance
+  setTimeout(()=>location.reload(), 60000);
 </script>
 </body></html>"""
     return HTMLResponse(content=html)
