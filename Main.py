@@ -176,7 +176,7 @@ def on_account_auth(res):
     print(Fore.GREEN + f"✅ Account Auth OK (ctid={CTID})")
     req = ProtoOASymbolByIdReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId = SYMBOL_ID
+    req.symbolId.append(SYMBOL_ID)          # ✅ repeated field → append
     client.send(req).addCallbacks(on_symbol_meta, _err)
 
 def on_symbol_meta(res):
@@ -225,7 +225,7 @@ def on_accounts(res):
 def warmup():
     req = ProtoOAGetTrendbarsReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId = SYMBOL_ID
+    req.symbolId = SYMBOL_ID                # singular field → = is fine
     req.period = ProtoOATrendbarPeriod.M1
     req.count = WARMUP_BARS
     client.send(req).addCallbacks(on_trendbars_res, _err)
@@ -257,13 +257,13 @@ def on_trendbars_res(res):
 
     req = ProtoOASubscribeLiveTrendbarReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId = SYMBOL_ID
+    req.symbolId = SYMBOL_ID                # singular field
     req.period = ProtoOATrendbarPeriod.M1
     client.send(req).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed live M1"), _err)
 
     req2 = ProtoOASubscribeSpotsReq()
     req2.ctidTraderAccountId = CTID
-    req2.symbolId.append(SYMBOL_ID)
+    req2.symbolId.append(SYMBOL_ID)         # ✅ repeated field → append
     client.send(req2).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed spots"), _err)
 
     req3 = ProtoOAReconcileReq()
@@ -291,14 +291,12 @@ def on_reconcile(res):
 
 
 # ============================================================
-# Unified message handler (the key fix)
+# Unified message handler
 # ============================================================
 def on_message_received(_client, message):
-    """Route all cTrader push events through this single callback."""
     try:
         payload = message.payloadType
 
-        # Spot event — may carry trendbar (closed bar) and bid/ask
         if payload == ProtoOASpotEvent().payloadType:
             if message.HasField("trendbar"):
                 bar = _tb_to_bar(message.trendbar)
@@ -308,15 +306,12 @@ def on_message_received(_client, message):
                     STATE.last_price = (message.bid / PRICE_SCALE,
                                         message.ask / PRICE_SCALE)
 
-        # Execution event — position opened/closed
         elif payload == ProtoOAExecutionEvent().payloadType:
             on_execution_event(message)
 
-        # Account disconnect
         elif payload == ProtoOAAccountDisconnectEvent().payloadType:
             on_account_disconnect(message)
 
-        # Heartbeat — ignore
         elif payload == ProtoHeartbeatEvent().payloadType:
             pass
 
@@ -530,12 +525,12 @@ def _record_trade(pos, result, pnl):
 
 
 # ============================================================
-# Twisted thread bootstrap — FIXED
+# Twisted thread bootstrap
 # ============================================================
 def start_twisted():
     client.setConnectedCallback(connected)
     client.setDisconnectedCallback(on_disconnect)
-    client.setMessageReceivedCallback(on_message_received)  # ✅ correct API
+    client.setMessageReceivedCallback(on_message_received)
     client.startService()
     reactor.run(installSignalHandlers=False)
 
