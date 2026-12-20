@@ -13,6 +13,7 @@ gunicorn==21.2.0
 
 # cTrader Open API
 ctrader-open-api==0.9.3
+protobuf==3.20.1
 Twisted==24.3.0
 pyOpenSSL==24.1.0
 service-identity==24.1.0
