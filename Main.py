@@ -90,7 +90,8 @@ PAYLOAD_MAP = {
     ProtoOAExecutionEvent().payloadType:                 ProtoOAExecutionEvent,
     ProtoOAAccountDisconnectEvent().payloadType:         ProtoOAAccountDisconnectEvent,
     ProtoHeartbeatEvent().payloadType:                   ProtoHeartbeatEvent,
-    ProtoOAErrorRes().payloadType:                       ProtoOAErrorRes,  # 2142
+    ProtoOAErrorRes().payloadType:                       ProtoOAErrorRes,
+    ProtoOATraderRes().payloadType:                      ProtoOATraderRes,   # balance response
 }
 
 def decode_payload(res):
@@ -255,9 +256,30 @@ def on_accounts(res):
             for acc in inner.ctidTraderAccount:
                 if acc.ctidTraderAccountId == CTID:
                     print(Fore.GREEN + f"💰 Account found: ctid={acc.ctidTraderAccountId}")
-                    # ProtoOACtidTraderAccount has no balance field
         except Exception as e:
             print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
+
+    # Request trader info (balance, currency, etc.)
+    trader_req = ProtoOATraderReq()
+    trader_req.ctidTraderAccountId = CTID
+    client.send(trader_req).addCallbacks(on_trader_res, _err)
+
+def on_trader_res(res):
+    inner = decode_payload(res)
+    if inner is None:
+        print(Fore.RED + "⚠️ trader: could not decode")
+    else:
+        try:
+            trader = inner.trader
+            digits = getattr(trader, "moneyDigits", 2)
+            bal = trader.balance / (10 ** digits)
+            cur = getattr(trader, "depositCurrency", "USD")
+            print(Fore.GREEN + f"💰 Balance={bal:.2f} {cur} (moneyDigits={digits})")
+            with STATE.lock:
+                STATE.balance = bal
+                STATE.currency = cur
+        except Exception as e:
+            print(Fore.RED + f"⚠️ trader parse: {e}")
     warmup()
 
 def warmup():
@@ -345,7 +367,7 @@ def on_reconcile(res):
 
 
 # ============================================================
-# Unified message handler — FIXED trendbar iteration
+# Unified message handler
 # ============================================================
 def on_message_received(_client, message):
     try:
