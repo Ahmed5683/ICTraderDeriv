@@ -77,6 +77,9 @@ STATE = BotState()
 # ============================================================
 # Payload decoder (ProtoMessage wrapper → inner protobuf)
 # ============================================================
+# Only response/event types that actually exist in OpenApiMessages_pb2.
+# Order-management requests (NewOrderReq, AmendPositionSLTPReq, ClosePositionReq)
+# are answered via ProtoOAExecutionEvent — there is no dedicated *Res class.
 PAYLOAD_MAP = {
     ProtoOASymbolByIdRes().payloadType:                  ProtoOASymbolByIdRes,
     ProtoOAGetAccountListByAccessTokenRes().payloadType: ProtoOAGetAccountListByAccessTokenRes,
@@ -84,9 +87,6 @@ PAYLOAD_MAP = {
     ProtoOAReconcileRes().payloadType:                   ProtoOAReconcileRes,
     ProtoOASubscribeLiveTrendbarRes().payloadType:       ProtoOASubscribeLiveTrendbarRes,
     ProtoOASubscribeSpotsRes().payloadType:              ProtoOASubscribeSpotsRes,
-    ProtoOANewOrderRes().payloadType:                    ProtoOANewOrderRes,
-    ProtoOAAmendPositionSLTPRes().payloadType:           ProtoOAAmendPositionSLTPRes,
-    ProtoOAClosePositionRes().payloadType:               ProtoOAClosePositionRes,
     ProtoOAAccountAuthRes().payloadType:                 ProtoOAAccountAuthRes,
     ProtoOAApplicationAuthRes().payloadType:             ProtoOAApplicationAuthRes,
     ProtoOASpotEvent().payloadType:                      ProtoOASpotEvent,
@@ -461,6 +461,7 @@ def place_market(side):
     order.relativeStopLoss = int(SL * PRICE_SCALE)
     order.comment = f"R100 ML {side} SL={SL}"
     print(Fore.CYAN + f"📤 Sending {side} MARKET (vol={VOLUME}, relSL={order.relativeStopLoss})")
+    # Response arrives as ProtoOAExecutionEvent (no dedicated *Res)
     client.send(order).addCallbacks(
         lambda r: print(Fore.GREEN + f"📤 Order ack payloadType={r.payloadType}"), _err)
 
