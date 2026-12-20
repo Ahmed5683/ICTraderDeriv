@@ -75,11 +75,8 @@ STATE = BotState()
 
 
 # ============================================================
-# Payload decoder (ProtoMessage wrapper → inner protobuf)
+# Payload decoder
 # ============================================================
-# Only response/event types that actually exist in OpenApiMessages_pb2.
-# Order-management requests (NewOrderReq, AmendPositionSLTPReq, ClosePositionReq)
-# are answered via ProtoOAExecutionEvent — there is no dedicated *Res class.
 PAYLOAD_MAP = {
     ProtoOASymbolByIdRes().payloadType:                  ProtoOASymbolByIdRes,
     ProtoOAGetAccountListByAccessTokenRes().payloadType: ProtoOAGetAccountListByAccessTokenRes,
@@ -93,14 +90,14 @@ PAYLOAD_MAP = {
     ProtoOAExecutionEvent().payloadType:                 ProtoOAExecutionEvent,
     ProtoOAAccountDisconnectEvent().payloadType:         ProtoOAAccountDisconnectEvent,
     ProtoHeartbeatEvent().payloadType:                   ProtoHeartbeatEvent,
+    ProtoOAErrorRes().payloadType:                       ProtoOAErrorRes,  # 2142
 }
 
 def decode_payload(res):
-    """If `res` is a ProtoMessage wrapper, decode `payload` into the inner proto."""
     ptype = getattr(res, "payloadType", None)
     payload = getattr(res, "payload", None)
     if ptype is None or payload is None:
-        return res  # already inner message
+        return res
     cls = PAYLOAD_MAP.get(ptype)
     if cls is None:
         print(Fore.YELLOW + f"⚠️ unknown payloadType={ptype}")
@@ -242,11 +239,6 @@ def on_symbol_meta(res):
                 print(f"   {k}: {v}")
             with STATE.lock:
                 STATE.symbol_meta = meta
-
-            if meta["stepVolume"] and VOLUME % meta["stepVolume"] != 0:
-                print(Fore.RED + f"⚠️ VOLUME={VOLUME} not multiple of stepVolume={meta['stepVolume']}")
-            if meta["minVolume"] and VOLUME < meta["minVolume"]:
-                print(Fore.RED + f"⚠️ VOLUME={VOLUME} < minVolume={meta['minVolume']}")
         except Exception as e:
             print(Fore.RED + f"⚠️ symbol meta error: {e}")
 
@@ -262,11 +254,8 @@ def on_accounts(res):
         try:
             for acc in inner.ctidTraderAccount:
                 if acc.ctidTraderAccountId == CTID:
-                    bal = acc.balance / 100.0
-                    print(Fore.GREEN + f"💰 Balance={bal:.2f} {acc.depositCurrency}")
-                    with STATE.lock:
-                        STATE.balance = bal
-                        STATE.currency = acc.depositCurrency
+                    print(Fore.GREEN + f"💰 Account found: ctid={acc.ctidTraderAccountId}")
+                    # ProtoOACtidTraderAccount has no balance field
         except Exception as e:
             print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
     warmup()
@@ -315,16 +304,17 @@ def on_trendbars_res(res):
     except Exception as e:
         print(Fore.RED + f"⚠️ self-test: {e}")
 
+    # Subscribe spots FIRST, then live trendbars (official order)
+    req2 = ProtoOASubscribeSpotsReq()
+    req2.ctidTraderAccountId = CTID
+    req2.symbolId.append(SYMBOL_ID)
+    client.send(req2).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed spots"), _err)
+
     req = ProtoOASubscribeLiveTrendbarReq()
     req.ctidTraderAccountId = CTID
     req.symbolId = SYMBOL_ID
     req.period = ProtoOATrendbarPeriod.M1
     client.send(req).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed live M1"), _err)
-
-    req2 = ProtoOASubscribeSpotsReq()
-    req2.ctidTraderAccountId = CTID
-    req2.symbolId.append(SYMBOL_ID)
-    client.send(req2).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed spots"), _err)
 
     req3 = ProtoOAReconcileReq()
     req3.ctidTraderAccountId = CTID
@@ -355,7 +345,7 @@ def on_reconcile(res):
 
 
 # ============================================================
-# Unified message handler
+# Unified message handler — FIXED trendbar iteration
 # ============================================================
 def on_message_received(_client, message):
     try:
@@ -365,8 +355,9 @@ def on_message_received(_client, message):
         ptype = inner.payloadType
 
         if ptype == ProtoOASpotEvent().payloadType:
-            if inner.HasField("trendbar"):
-                bar = _tb_to_bar(inner.trendbar)
+            # trendbar is a RepeatedField — iterate, do NOT use HasField
+            for tb in inner.trendbar:
+                bar = _tb_to_bar(tb)
                 on_trendbar_event(bar)
             if inner.HasField("bid") and inner.HasField("ask"):
                 with STATE.lock:
@@ -378,6 +369,9 @@ def on_message_received(_client, message):
 
         elif ptype == ProtoOAAccountDisconnectEvent().payloadType:
             on_account_disconnect(inner)
+
+        elif ptype == ProtoOAErrorRes().payloadType:
+            print(Fore.RED + f"❌ API Error: {inner.errorCode} - {inner.description}")
 
         elif ptype == ProtoHeartbeatEvent().payloadType:
             pass
@@ -461,7 +455,6 @@ def place_market(side):
     order.relativeStopLoss = int(SL * PRICE_SCALE)
     order.comment = f"R100 ML {side} SL={SL}"
     print(Fore.CYAN + f"📤 Sending {side} MARKET (vol={VOLUME}, relSL={order.relativeStopLoss})")
-    # Response arrives as ProtoOAExecutionEvent (no dedicated *Res)
     client.send(order).addCallbacks(
         lambda r: print(Fore.GREEN + f"📤 Order ack payloadType={r.payloadType}"), _err)
 
