@@ -124,6 +124,9 @@ def load_model(path):
 
 try:
     MODEL = load_model(MODEL_PATH)
+    # Enforce backtest regimes: only trade clusters 1, 2, 5
+    MODEL["GOOD"] = [1, 2, 5]
+    print(Fore.CYAN + f"   ⚙️  GOOD overridden to {MODEL['GOOD']} (backtest regimes)")
     STATE.model_loaded = True
 except Exception as e:
     print(Fore.RED + f"❌ Model load failed: {e}")
@@ -625,7 +628,6 @@ import uvicorn
 
 app = FastAPI(title="cTrader ML Bot")
 
-# ---------- Force no-cache on every response ----------
 @app.middleware("http")
 async def no_cache(request, call_next):
     response = await call_next(request)
@@ -770,7 +772,6 @@ async def home():
   function upd(){{ document.getElementById('t').textContent = new Date().toLocaleString(); }}
   setInterval(upd, 1000); upd();
 
-  // Live-update prob/k and last-bar from /status every 10s without full reload
   async function refreshStatus() {{
     try {{
       const r = await fetch('/status', {{cache: 'no-store'}});
@@ -793,7 +794,6 @@ async def home():
   }}
   setInterval(refreshStatus, 10000);
 
-  // Full reload every 60s to refresh trades/position/balance
   setTimeout(()=>location.reload(), 60000);
 </script>
 </body></html>"""
