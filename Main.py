@@ -41,6 +41,7 @@ from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import *
 from ctrader_open_api.messages.OpenApiMessages_pb2 import *
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import *
 from twisted.internet import reactor
+from google.protobuf.message import DecodeError
 
 HOST = EndPoints.PROTOBUF_DEMO_HOST if ENV == "demo" else EndPoints.PROTOBUF_LIVE_HOST
 
@@ -71,6 +72,46 @@ class BotState:
         self.connected = False
 
 STATE = BotState()
+
+
+# ============================================================
+# Payload decoder (ProtoMessage wrapper → inner protobuf)
+# ============================================================
+PAYLOAD_MAP = {
+    ProtoOASymbolByIdRes().payloadType:                  ProtoOASymbolByIdRes,
+    ProtoOAGetAccountListByAccessTokenRes().payloadType: ProtoOAGetAccountListByAccessTokenRes,
+    ProtoOAGetTrendbarsRes().payloadType:                ProtoOAGetTrendbarsRes,
+    ProtoOAReconcileRes().payloadType:                   ProtoOAReconcileRes,
+    ProtoOASubscribeLiveTrendbarRes().payloadType:       ProtoOASubscribeLiveTrendbarRes,
+    ProtoOASubscribeSpotsRes().payloadType:              ProtoOASubscribeSpotsRes,
+    ProtoOANewOrderRes().payloadType:                    ProtoOANewOrderRes,
+    ProtoOAAmendPositionSLTPRes().payloadType:           ProtoOAAmendPositionSLTPRes,
+    ProtoOAClosePositionRes().payloadType:               ProtoOAClosePositionRes,
+    ProtoOAAccountAuthRes().payloadType:                 ProtoOAAccountAuthRes,
+    ProtoOAApplicationAuthRes().payloadType:             ProtoOAApplicationAuthRes,
+    ProtoOASpotEvent().payloadType:                      ProtoOASpotEvent,
+    ProtoOAExecutionEvent().payloadType:                 ProtoOAExecutionEvent,
+    ProtoOAAccountDisconnectEvent().payloadType:         ProtoOAAccountDisconnectEvent,
+    ProtoHeartbeatEvent().payloadType:                   ProtoHeartbeatEvent,
+}
+
+def decode_payload(res):
+    """If `res` is a ProtoMessage wrapper, decode `payload` into the inner proto."""
+    ptype = getattr(res, "payloadType", None)
+    payload = getattr(res, "payload", None)
+    if ptype is None or payload is None:
+        return res  # already inner message
+    cls = PAYLOAD_MAP.get(ptype)
+    if cls is None:
+        print(Fore.YELLOW + f"⚠️ unknown payloadType={ptype}")
+        return None
+    inner = cls()
+    try:
+        inner.ParseFromString(payload)
+        return inner
+    except DecodeError as e:
+        print(Fore.RED + f"⚠️ decode error payloadType={ptype}: {e}")
+        return None
 
 
 # ============================================================
@@ -180,14 +221,12 @@ def on_account_auth(res):
     client.send(req).addCallbacks(on_symbol_meta, _err)
 
 def on_symbol_meta(res):
-    try:
-        payload = getattr(res, "payloadType", None)
-        print(Fore.YELLOW + f"on_symbol_meta payloadType={payload}")
-        symbols = getattr(res, "symbol", None)
-        if not symbols:
-            print(Fore.RED + f"⚠️ no symbol in response: {res}")
-        else:
-            s = symbols[0]
+    inner = decode_payload(res)
+    if inner is None:
+        print(Fore.RED + "⚠️ symbol meta: could not decode")
+    else:
+        try:
+            s = inner.symbol[0]
             meta = {
                 "symbolId": s.symbolId,
                 "digits": s.digits,
@@ -208,30 +247,28 @@ def on_symbol_meta(res):
                 print(Fore.RED + f"⚠️ VOLUME={VOLUME} not multiple of stepVolume={meta['stepVolume']}")
             if meta["minVolume"] and VOLUME < meta["minVolume"]:
                 print(Fore.RED + f"⚠️ VOLUME={VOLUME} < minVolume={meta['minVolume']}")
-    except Exception as e:
-        print(Fore.RED + f"⚠️ symbol meta error: {e}")
+        except Exception as e:
+            print(Fore.RED + f"⚠️ symbol meta error: {e}")
 
     req2 = ProtoOAGetAccountListByAccessTokenReq()
     req2.accessToken = ACCESS_TOKEN
     client.send(req2).addCallbacks(on_accounts, _err)
 
 def on_accounts(res):
-    try:
-        payload = getattr(res, "payloadType", None)
-        print(Fore.YELLOW + f"on_accounts payloadType={payload}")
-        accounts = getattr(res, "ctidTraderAccount", None)
-        if not accounts:
-            print(Fore.RED + f"⚠️ no ctidTraderAccount in response: {res}")
-        else:
-            for acc in accounts:
+    inner = decode_payload(res)
+    if inner is None:
+        print(Fore.RED + "⚠️ accounts: could not decode")
+    else:
+        try:
+            for acc in inner.ctidTraderAccount:
                 if acc.ctidTraderAccountId == CTID:
                     bal = acc.balance / 100.0
                     print(Fore.GREEN + f"💰 Balance={bal:.2f} {acc.depositCurrency}")
                     with STATE.lock:
                         STATE.balance = bal
                         STATE.currency = acc.depositCurrency
-    except Exception as e:
-        print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
+        except Exception as e:
+            print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
     warmup()
 
 def warmup():
@@ -255,8 +292,12 @@ def _tb_to_bar(tb):
     }
 
 def on_trendbars_res(res):
+    inner = decode_payload(res)
+    if inner is None:
+        print(Fore.RED + "⚠️ trendbars: could not decode")
+        return
     try:
-        bars = sorted([_tb_to_bar(tb) for tb in res.trendbar], key=lambda b: b["time"])
+        bars = sorted([_tb_to_bar(tb) for tb in inner.trendbar], key=lambda b: b["time"])
     except Exception as e:
         print(Fore.RED + f"⚠️ trendbars parse: {e}")
         return
@@ -290,8 +331,12 @@ def on_trendbars_res(res):
     client.send(req3).addCallbacks(on_reconcile, _err)
 
 def on_reconcile(res):
+    inner = decode_payload(res)
+    if inner is None:
+        print(Fore.RED + "⚠️ reconcile: could not decode")
+        return
     try:
-        for pos in res.position:
+        for pos in inner.position:
             side = "BUY" if pos.tradeData.tradeSide == ProtoOATradeSide.BUY else "SELL"
             entry = pos.price / PRICE_SCALE
             with STATE.lock:
@@ -314,24 +359,27 @@ def on_reconcile(res):
 # ============================================================
 def on_message_received(_client, message):
     try:
-        payload = message.payloadType
+        inner = decode_payload(message)
+        if inner is None:
+            return
+        ptype = inner.payloadType
 
-        if payload == ProtoOASpotEvent().payloadType:
-            if message.HasField("trendbar"):
-                bar = _tb_to_bar(message.trendbar)
+        if ptype == ProtoOASpotEvent().payloadType:
+            if inner.HasField("trendbar"):
+                bar = _tb_to_bar(inner.trendbar)
                 on_trendbar_event(bar)
-            if message.HasField("bid") and message.HasField("ask"):
+            if inner.HasField("bid") and inner.HasField("ask"):
                 with STATE.lock:
-                    STATE.last_price = (message.bid / PRICE_SCALE,
-                                        message.ask / PRICE_SCALE)
+                    STATE.last_price = (inner.bid / PRICE_SCALE,
+                                        inner.ask / PRICE_SCALE)
 
-        elif payload == ProtoOAExecutionEvent().payloadType:
-            on_execution_event(message)
+        elif ptype == ProtoOAExecutionEvent().payloadType:
+            on_execution_event(inner)
 
-        elif payload == ProtoOAAccountDisconnectEvent().payloadType:
-            on_account_disconnect(message)
+        elif ptype == ProtoOAAccountDisconnectEvent().payloadType:
+            on_account_disconnect(inner)
 
-        elif payload == ProtoHeartbeatEvent().payloadType:
+        elif ptype == ProtoHeartbeatEvent().payloadType:
             pass
 
     except Exception as e:
