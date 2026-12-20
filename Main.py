@@ -1,5 +1,5 @@
 # ============================================================
-# live_bot.py — cTrader Open API R_100 ML bot (COMPLETE)
+# Main.py — cTrader Open API R_100 ML bot (COMPLETE)
 # ============================================================
 import os, time, pickle, threading
 from datetime import datetime, timezone
@@ -522,6 +522,11 @@ from fastapi.responses import HTMLResponse
 import uvicorn
 
 app = FastAPI(title="cTrader ML Bot")
+
+# ---------- Health check for Render ----------
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 @app.get("/status")
 async def status():
