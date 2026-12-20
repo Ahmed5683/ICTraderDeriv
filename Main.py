@@ -176,32 +176,38 @@ def on_account_auth(res):
     print(Fore.GREEN + f"✅ Account Auth OK (ctid={CTID})")
     req = ProtoOASymbolByIdReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId.append(SYMBOL_ID)          # ✅ repeated field → append
+    req.symbolId.append(SYMBOL_ID)
     client.send(req).addCallbacks(on_symbol_meta, _err)
 
 def on_symbol_meta(res):
     try:
-        s = res.symbol[0]
-        meta = {
-            "symbolId": s.symbolId,
-            "digits": s.digits,
-            "pipPosition": s.pipPosition,
-            "lotSize": getattr(s, "lotSize", None),
-            "minVolume": s.minVolume,
-            "stepVolume": s.stepVolume,
-            "maxVolume": s.maxVolume,
-            "tradingMode": s.tradingMode,
-        }
-        print(Fore.YELLOW + "\n📊 SYMBOL METADATA:")
-        for k, v in meta.items():
-            print(f"   {k}: {v}")
-        with STATE.lock:
-            STATE.symbol_meta = meta
+        payload = getattr(res, "payloadType", None)
+        print(Fore.YELLOW + f"on_symbol_meta payloadType={payload}")
+        symbols = getattr(res, "symbol", None)
+        if not symbols:
+            print(Fore.RED + f"⚠️ no symbol in response: {res}")
+        else:
+            s = symbols[0]
+            meta = {
+                "symbolId": s.symbolId,
+                "digits": s.digits,
+                "pipPosition": s.pipPosition,
+                "lotSize": getattr(s, "lotSize", None),
+                "minVolume": s.minVolume,
+                "stepVolume": s.stepVolume,
+                "maxVolume": s.maxVolume,
+                "tradingMode": s.tradingMode,
+            }
+            print(Fore.YELLOW + "\n📊 SYMBOL METADATA:")
+            for k, v in meta.items():
+                print(f"   {k}: {v}")
+            with STATE.lock:
+                STATE.symbol_meta = meta
 
-        if meta["stepVolume"] and VOLUME % meta["stepVolume"] != 0:
-            print(Fore.RED + f"⚠️ VOLUME={VOLUME} not multiple of stepVolume={meta['stepVolume']}")
-        if meta["minVolume"] and VOLUME < meta["minVolume"]:
-            print(Fore.RED + f"⚠️ VOLUME={VOLUME} < minVolume={meta['minVolume']}")
+            if meta["stepVolume"] and VOLUME % meta["stepVolume"] != 0:
+                print(Fore.RED + f"⚠️ VOLUME={VOLUME} not multiple of stepVolume={meta['stepVolume']}")
+            if meta["minVolume"] and VOLUME < meta["minVolume"]:
+                print(Fore.RED + f"⚠️ VOLUME={VOLUME} < minVolume={meta['minVolume']}")
     except Exception as e:
         print(Fore.RED + f"⚠️ symbol meta error: {e}")
 
@@ -211,13 +217,19 @@ def on_symbol_meta(res):
 
 def on_accounts(res):
     try:
-        for acc in res.ctidTraderAccount:
-            if acc.ctidTraderAccountId == CTID:
-                bal = acc.balance / 100.0
-                print(Fore.GREEN + f"💰 Balance={bal:.2f} {acc.depositCurrency}")
-                with STATE.lock:
-                    STATE.balance = bal
-                    STATE.currency = acc.depositCurrency
+        payload = getattr(res, "payloadType", None)
+        print(Fore.YELLOW + f"on_accounts payloadType={payload}")
+        accounts = getattr(res, "ctidTraderAccount", None)
+        if not accounts:
+            print(Fore.RED + f"⚠️ no ctidTraderAccount in response: {res}")
+        else:
+            for acc in accounts:
+                if acc.ctidTraderAccountId == CTID:
+                    bal = acc.balance / 100.0
+                    print(Fore.GREEN + f"💰 Balance={bal:.2f} {acc.depositCurrency}")
+                    with STATE.lock:
+                        STATE.balance = bal
+                        STATE.currency = acc.depositCurrency
     except Exception as e:
         print(Fore.YELLOW + f"⚠️ accounts parse: {e}")
     warmup()
@@ -225,9 +237,12 @@ def on_accounts(res):
 def warmup():
     req = ProtoOAGetTrendbarsReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId = SYMBOL_ID                # singular field → = is fine
+    req.symbolId = SYMBOL_ID
     req.period = ProtoOATrendbarPeriod.M1
     req.count = WARMUP_BARS
+    now_ms = int(time.time() * 1000)
+    req.fromTimestamp = now_ms - WARMUP_BARS * 60 * 1000
+    req.toTimestamp = now_ms
     client.send(req).addCallbacks(on_trendbars_res, _err)
 
 def _tb_to_bar(tb):
@@ -240,7 +255,11 @@ def _tb_to_bar(tb):
     }
 
 def on_trendbars_res(res):
-    bars = sorted([_tb_to_bar(tb) for tb in res.trendbar], key=lambda b: b["time"])
+    try:
+        bars = sorted([_tb_to_bar(tb) for tb in res.trendbar], key=lambda b: b["time"])
+    except Exception as e:
+        print(Fore.RED + f"⚠️ trendbars parse: {e}")
+        return
     with STATE.lock:
         STATE.closed_bars = bars
         STATE.history_ready = True
@@ -257,13 +276,13 @@ def on_trendbars_res(res):
 
     req = ProtoOASubscribeLiveTrendbarReq()
     req.ctidTraderAccountId = CTID
-    req.symbolId = SYMBOL_ID                # singular field
+    req.symbolId = SYMBOL_ID
     req.period = ProtoOATrendbarPeriod.M1
     client.send(req).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed live M1"), _err)
 
     req2 = ProtoOASubscribeSpotsReq()
     req2.ctidTraderAccountId = CTID
-    req2.symbolId.append(SYMBOL_ID)         # ✅ repeated field → append
+    req2.symbolId.append(SYMBOL_ID)
     client.send(req2).addCallbacks(lambda r: print(Fore.GREEN + "✅ Subscribed spots"), _err)
 
     req3 = ProtoOAReconcileReq()
