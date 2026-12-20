@@ -92,7 +92,7 @@ except Exception as e:
 
 
 # ============================================================
-# Feature engine — exact parity with training
+# Feature engine
 # ============================================================
 def rsi(c, p):
     d = np.diff(c, prepend=c[0])
@@ -291,10 +291,40 @@ def on_reconcile(res):
 
 
 # ============================================================
-# Event handlers
+# Unified message handler (the key fix)
 # ============================================================
-def on_trendbar_event(res):
-    bar = _tb_to_bar(res.trendbar)
+def on_message_received(_client, message):
+    """Route all cTrader push events through this single callback."""
+    try:
+        payload = message.payloadType
+
+        # Spot event — may carry trendbar (closed bar) and bid/ask
+        if payload == ProtoOASpotEvent().payloadType:
+            if message.HasField("trendbar"):
+                bar = _tb_to_bar(message.trendbar)
+                on_trendbar_event(bar)
+            if message.HasField("bid") and message.HasField("ask"):
+                with STATE.lock:
+                    STATE.last_price = (message.bid / PRICE_SCALE,
+                                        message.ask / PRICE_SCALE)
+
+        # Execution event — position opened/closed
+        elif payload == ProtoOAExecutionEvent().payloadType:
+            on_execution_event(message)
+
+        # Account disconnect
+        elif payload == ProtoOAAccountDisconnectEvent().payloadType:
+            on_account_disconnect(message)
+
+        # Heartbeat — ignore
+        elif payload == ProtoHeartbeatEvent().payloadType:
+            pass
+
+    except Exception as e:
+        print(Fore.RED + f"⚠️ message handler error: {e}")
+
+
+def on_trendbar_event(bar):
     with STATE.lock:
         prev = STATE.forming_bar
         STATE.forming_bar = bar
@@ -311,12 +341,6 @@ def on_trendbar_event(res):
                       f"O={closed['open']:.4f} H={closed['high']:.4f} L={closed['low']:.4f} C={closed['close']:.4f}")
     process_closed_bar()
 
-def on_spot_event(res):
-    try:
-        with STATE.lock:
-            STATE.last_price = (res.bid / PRICE_SCALE, res.ask / PRICE_SCALE)
-    except Exception:
-        pass
 
 def on_execution_event(res):
     try:
@@ -339,15 +363,18 @@ def on_execution_event(res):
     except Exception as e:
         print(Fore.RED + f"⚠️ exec event parse: {e}")
 
+
 def on_account_disconnect(res):
     print(Fore.RED + "⚠️ Account disconnected — re-auth in 5s")
     reactor.callLater(5, _reauth)
+
 
 def _reauth():
     req = ProtoOAAccountAuthReq()
     req.ctidTraderAccountId = CTID
     req.accessToken = ACCESS_TOKEN
     client.send(req).addCallbacks(on_account_auth, _err)
+
 
 def on_disconnect(_, reason):
     print(Fore.RED + f"❌ Disconnected: {reason} — reconnecting in 5s")
@@ -375,6 +402,7 @@ def place_market(side):
     client.send(order).addCallbacks(
         lambda r: print(Fore.GREEN + f"📤 Order ack payloadType={r.payloadType}"), _err)
 
+
 def amend_sl(position_id, new_sl):
     if DRY_RUN:
         print(Fore.YELLOW + f"🧪 DRY_RUN — amend SL pos={position_id} -> {new_sl:.4f}")
@@ -385,6 +413,7 @@ def amend_sl(position_id, new_sl):
     req.stopLoss = int(round(new_sl * PRICE_SCALE))
     client.send(req).addCallbacks(
         lambda r: print(Fore.GREEN + f"📤 Amend SL ack -> {new_sl:.4f}"), _err)
+
 
 def close_position(position_id, volume):
     if DRY_RUN:
@@ -501,15 +530,12 @@ def _record_trade(pos, result, pnl):
 
 
 # ============================================================
-# Twisted thread bootstrap
+# Twisted thread bootstrap — FIXED
 # ============================================================
 def start_twisted():
-    client.setTrendbarEventCallback(lambda _c, m: on_trendbar_event(m))
-    client.setSpotEventCallback(lambda _c, m: on_spot_event(m))
-    client.setExecutionEventCallback(lambda _c, m: on_execution_event(m))
-    client.setAccountDisconnectEventCallback(lambda _c, m: on_account_disconnect(m))
     client.setConnectedCallback(connected)
     client.setDisconnectedCallback(on_disconnect)
+    client.setMessageReceivedCallback(on_message_received)  # ✅ correct API
     client.startService()
     reactor.run(installSignalHandlers=False)
 
@@ -523,7 +549,6 @@ import uvicorn
 
 app = FastAPI(title="cTrader ML Bot")
 
-# ---------- Health check for Render ----------
 @app.get("/health")
 async def health():
     return {"status": "ok"}
